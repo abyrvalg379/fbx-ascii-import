@@ -5,10 +5,10 @@
 bl_info = {
     "name": "GEO/FBX Auto Import",
     "author": "Maksim Kovalev",
-    "version": (1, 0),
+    "version": (1, 2),
     "blender": (4, 2, 0),
-    "location": "File > Import > GEO/FBX Auto (.fbx .geo)",
-    "description": "Import Houdini GEO and FBX ASCII files with auto-format detection",
+    "location": "File > Import > GEO/FBX Auto (.fbx .geo .bgeo .bgeo.sc)",
+    "description": "Import Houdini GEO/BGEO/bgeo.sc and FBX ASCII files with auto-format detection",
     "category": "Import",
 }
 
@@ -26,7 +26,8 @@ from bpy_extras.io_utils import ImportHelper, poll_file_object_drop
 def detect_format(filepath: str) -> str:
     """
     Detect file format by reading the first bytes.
-    Returns: 'geo', 'fbx_ascii', or 'fbx_binary'.
+    Returns: 'geo', 'geo_json', 'bgeo', 'bgeo_sc', 'fbx_ascii', 'fbx_binary'
+    or 'unknown'. Gzipped files are classified by their decompressed content.
     """
     try:
         with open(filepath, 'rb') as f:
@@ -34,9 +35,31 @@ def detect_format(filepath: str) -> str:
     except (OSError, IOError):
         return 'unknown'
 
-    # Houdini GEO: starts with "PGEOMETRY"
+    # gzip wrapper (.geo.gz / .bgeo.gz): look at the decompressed head
+    if header.startswith(b'\x1f\x8b'):
+        import gzip
+        try:
+            with gzip.open(filepath, 'rb') as f:
+                header = f.read(64)
+        except (OSError, IOError, EOFError):
+            return 'unknown'
+
+    # Houdini legacy GEO: starts with "PGEOMETRY"
     if header.startswith(b'PGEOMETRY'):
         return 'geo'
+
+    # Houdini modern binary BGEO: NSJb token stream
+    if header.startswith(b'\x7fNSJb'):
+        return 'bgeo'
+
+    # Houdini modern packed BGEO (not supported, reported with a clear message)
+    if header.startswith(b'scf1'):
+        return 'bgeo_sc'
+
+    # Houdini modern ASCII GEO / BGEO: JSON-ish NSJ document
+    stripped = header.lstrip(b'\xef\xbb\xbf \t\r\n')
+    if stripped.startswith(b'[') or stripped.startswith(b'{'):
+        return 'geo_json'
 
     # FBX ASCII: starts with "; FBX" (comment line)
     if header.startswith(b'; FBX'):
@@ -66,7 +89,7 @@ class IMPORT_OT_geo_auto(bpy.types.Operator, ImportHelper):
     # File browser filter
     filename_ext = ".fbx"
     filter_glob: StringProperty(
-        default="*.fbx;*.geo",
+        default="*.fbx;*.geo;*.bgeo;*.bgeo.sc;*.geo.gz;*.bgeo.gz",
         options={'HIDDEN'},
         maxlen=255,
     )
@@ -85,6 +108,8 @@ class IMPORT_OT_geo_auto(bpy.types.Operator, ImportHelper):
 
         if fmt == 'geo':
             return self._import_geo(filepath, filename, t0)
+        elif fmt in ('bgeo', 'geo_json', 'bgeo_sc'):
+            return self._import_bgeo(filepath, filename, t0)
         elif fmt == 'fbx_ascii':
             return self._import_fbx_ascii(filepath, filename, t0)
         elif fmt == 'fbx_binary':
@@ -120,6 +145,50 @@ class IMPORT_OT_geo_auto(bpy.types.Operator, ImportHelper):
             info.append(f"{len(geo.groups)} groups")
 
         self.report({'INFO'}, f"GEO imported: {', '.join(info)} ({elapsed:.2f}s)")
+        return {'FINISHED'}
+
+    def _import_bgeo(self, filepath, filename, t0):
+        """Import Houdini BGEO (binary NSJb) or modern GEO (JSON ASCII)."""
+        from .bgeo_parser import parse_bgeo
+        from .builder import build_geo_geometry
+
+        try:
+            geo = parse_bgeo(filepath)
+        except Exception as e:
+            self.report({'ERROR'}, f"BGEO parse error: {e}")
+            return {'CANCELLED'}
+
+        try:
+            collection = build_geo_geometry(geo, filename=filename)
+        except Exception as e:
+            self.report({'ERROR'}, f"BGEO build error: {e}")
+            return {'CANCELLED'}
+
+        elapsed = time.time() - t0
+        if not geo.vertices or not geo.faces:
+            if geo.skipped_prims:
+                self.report(
+                    {'WARNING'},
+                    f"No polygon geometry: {geo.skipped_prims} packed prims "
+                    f"(e.g. packed Alembic references to external archives)"
+                )
+            else:
+                self.report({'WARNING'}, "File holds no polygon geometry")
+            return {'CANCELLED'}
+
+        info = []
+        if geo.vertices:
+            info.append(f"{len(geo.vertices)} verts")
+        if geo.faces:
+            info.append(f"{len(geo.faces)} faces")
+        if geo.edges:
+            info.append(f"{len(geo.edges)} edges")
+        if geo.groups:
+            info.append(f"{len(geo.groups)} groups")
+        if geo.skipped_prims:
+            info.append(f"{geo.skipped_prims} non-poly prims skipped")
+
+        self.report({'INFO'}, f"BGEO imported: {', '.join(info)} ({elapsed:.2f}s)")
         return {'FINISHED'}
 
     def _import_fbx_ascii(self, filepath, filename, t0):
@@ -168,7 +237,7 @@ class IMPORT_OT_geo_auto(bpy.types.Operator, ImportHelper):
     def draw(self, context):
         layout = self.layout
         layout.label(text="Format is auto-detected from file content")
-        layout.label(text="Supports: Houdini GEO, FBX ASCII, FBX binary")
+        layout.label(text="Supports: Houdini GEO/BGEO/bgeo.sc, FBX ASCII, FBX binary")
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -179,7 +248,7 @@ class IO_FH_geo_auto(bpy.types.FileHandler):
     bl_idname = "IO_FH_geo_auto"
     bl_label = "GEO/FBX Auto Import"
     bl_import_operator = "import_scene.geo_auto"
-    bl_file_extensions = ".fbx;.geo"
+    bl_file_extensions = ".fbx;.geo;.bgeo;.bgeo.sc"
 
     @classmethod
     def poll_drop(cls, context):
@@ -191,7 +260,7 @@ class IO_FH_geo_auto(bpy.types.FileHandler):
 # ─────────────────────────────────────────────────────────────────────
 
 def menu_func_import(self, context):
-    self.layout.operator(IMPORT_OT_geo_auto.bl_idname, text="GEO/FBX Auto (.fbx .geo)")
+    self.layout.operator(IMPORT_OT_geo_auto.bl_idname, text="GEO/FBX Auto (.fbx .geo .bgeo)")
 
 
 # ─────────────────────────────────────────────────────────────────────

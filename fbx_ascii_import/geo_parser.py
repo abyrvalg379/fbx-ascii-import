@@ -26,14 +26,19 @@ class GEOGeometry:
     vertices: list = field(default_factory=list)           # [(x,y,z), ...]
     faces: list = field(default_factory=list)              # [(v0,v1,...), ...]
     open_faces: list = field(default_factory=list)         # [bool, ...] per face
+    edges: list = field(default_factory=list)              # [(v0,v1), ...] standalone
     point_colors: list = field(default_factory=list)       # [(r,g,b), ...] per point
     point_normals: list = field(default_factory=list)      # [(nx,ny,nz), ...] per point
     point_uvs: list = field(default_factory=list)          # [(u,v), ...] per point
+    loop_uvs: list = field(default_factory=list)           # [(u,v), ...] per loop
+    loop_normals: list = field(default_factory=list)       # [(nx,ny,nz), ...] per loop
     prim_attributes: dict = field(default_factory=dict)    # name -> [values per prim]
     detail_attributes: dict = field(default_factory=dict)  # name -> value
     point_attribs: list = field(default_factory=list)      # [GEOAttribute, ...]
     prim_attribs: list = field(default_factory=list)       # [GEOAttribute, ...]
     groups: dict = field(default_factory=dict)             # name -> {type, indices}
+    skipped_prims: int = 0                                 # non-polygon prims not imported
+    face_prim_ids: list = field(default_factory=list)      # per face: original prim index
 
 
 # ─────────────────────────────────────────────────────────────────────

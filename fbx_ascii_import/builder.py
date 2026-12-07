@@ -3,6 +3,8 @@
 """Build Blender objects from parsed geometry data (FBX + Houdini GEO)."""
 
 import math
+from array import array
+
 import bpy
 import mathutils
 
@@ -413,6 +415,59 @@ def build_scene(scene: FBXScene, collection_name: str = "FBX_ASCII_Import"):
 #  Houdini GEO builder
 # ─────────────────────────────────────────────────────────────────────
 
+_GROUP_COLORS = [
+    (0.8, 0.33, 0.33), (0.33, 0.5, 0.8), (0.4, 0.75, 0.4),
+    (0.9, 0.7, 0.3), (0.65, 0.4, 0.8), (0.3, 0.75, 0.7),
+]
+
+
+def _build_mesh_fast(mesh: bpy.types.Mesh, geo: GEOGeometry, faces: list):
+    """foreach_set mesh construction — handles multi-million-polygon files."""
+    from array import array
+
+    mesh.vertices.add(len(geo.vertices))
+    mesh.vertices.foreach_set('co', array('f', (c for v in geo.vertices for c in v)))
+
+    starts = array('i')
+    total = 0
+    for f in faces:
+        starts.append(total)
+        total += len(f)
+    mesh.polygons.add(len(faces))
+    mesh.polygons.foreach_set('loop_start', starts)
+    mesh.polygons.foreach_set('loop_total', array('i', (len(f) for f in faces)))
+
+    mesh.loops.add(total)
+    mesh.loops.foreach_set('vertex_index', array('i', (c for f in faces for c in f)))
+
+    if geo.edges:
+        mesh.edges.add(len(geo.edges))
+        mesh.edges.foreach_set('vertex_index', array('i', (c for e in geo.edges for c in e)))
+
+    mesh.update(calc_edges=len(geo.edges) == 0)
+
+
+def _make_group_material(name: str, rgb: tuple) -> bpy.types.Material:
+    """Plain Principled material used to visualize a prim group as a slot."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+    if bsdf is None:
+        bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
+        out = next((n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL'), None)
+        if out is None:
+            out = nt.nodes.new('ShaderNodeOutputMaterial')
+        nt.links.new(bsdf.outputs['BSDF'], out.inputs['Surface'])
+    bsdf.inputs['Base Color'].default_value = (rgb[0], rgb[1], rgb[2], 1.0)
+    bsdf.inputs['Roughness'].default_value = 0.6
+    return mat
+
+
+def _make_default_material() -> bpy.types.Material:
+    return _make_group_material('default', (0.75, 0.75, 0.75))
+
+
 def build_geo_geometry(geo: GEOGeometry, collection_name: str = "GEO_Import",
                        filename: str = ""):
     """
@@ -421,6 +476,9 @@ def build_geo_geometry(geo: GEOGeometry, collection_name: str = "GEO_Import",
     """
     if not geo.vertices or not geo.faces:
         return None
+
+    # Defensive: from_pydata rejects faces with fewer than 3 vertices
+    faces = [f for f in geo.faces if len(f) >= 3]
 
     # Create import collection
     collection = bpy.data.collections.new(collection_name)
@@ -434,18 +492,28 @@ def build_geo_geometry(geo: GEOGeometry, collection_name: str = "GEO_Import",
 
     # ── create mesh ────────────────────────────────────────────
     mesh = bpy.data.meshes.new(obj_name)
-    mesh.from_pydata(geo.vertices, [], geo.faces)
-    mesh.update()
+    if len(faces) > 50000:
+        _build_mesh_fast(mesh, geo, faces)
+    else:
+        mesh.from_pydata(geo.vertices, geo.edges, faces)
+        mesh.update()
 
     obj = bpy.data.objects.new(obj_name, mesh)
     collection.objects.link(obj)
 
     # ── normals ────────────────────────────────────────────────
-    if geo.point_normals:
+    if geo.loop_normals:
+        try:
+            mesh.normals_split_custom_set(
+                [mathutils.Vector(n) for n in geo.loop_normals])
+            mesh.use_auto_smooth = True
+        except Exception:
+            pass
+    elif geo.point_normals:
         try:
             # GEO normals are per-point — expand to per-loop
             split_normals = []
-            for face in geo.faces:
+            for face in faces:
                 for vi in face:
                     if vi < len(geo.point_normals):
                         n = geo.point_normals[vi]
@@ -464,14 +532,22 @@ def build_geo_geometry(geo: GEOGeometry, collection_name: str = "GEO_Import",
             color_attr = mesh.color_attributes.new(
                 name='Cd', type='BYTE_COLOR', domain='POINT'
             )
-            for i, (r, g, b) in enumerate(geo.point_colors):
-                if i < len(color_attr.data):
-                    color_attr.data[i].color = (r, g, b, 1.0)
+            flat = array('f')
+            for r, g, b in geo.point_colors:
+                flat.extend((r, g, b, 1.0))
+            color_attr.data.foreach_set('color', flat)
         except Exception:
             pass
 
     # ── UV ─────────────────────────────────────────────────────
-    if geo.point_uvs:
+    if geo.loop_uvs:
+        try:
+            uv_layer = mesh.uv_layers.new(name='uv')
+            uv_layer.data.foreach_set(
+                'uv', array('f', (c for uv in geo.loop_uvs for c in uv)))
+        except Exception:
+            pass
+    elif geo.point_uvs:
         try:
             uv_layer = mesh.uv_layers.new(name='uv')
             # UVs are per-point in GEO — assign to all loops referencing that point
@@ -482,5 +558,49 @@ def build_geo_geometry(geo: GEOGeometry, collection_name: str = "GEO_Import",
                         uv_layer.data[li].uv = (u, v)
         except Exception:
             pass
+
+    # ── point groups -> vertex groups ──────────────────────────
+    for gname, gdata in geo.groups.items():
+        if gdata.get('type') != 'point':
+            continue
+        vgroup = obj.vertex_groups.new(name=gname)
+        indices = [i for i in gdata.get('indices', []) if i < len(geo.vertices)]
+        if indices:
+            vgroup.add(indices, 1.0, 'REPLACE')
+
+    # ── primitive groups -> material slots ─────────────────────
+    prim_groups = [(n, d) for n, d in geo.groups.items()
+                   if d.get('type') == 'primitive']
+    if prim_groups:
+        # group members are prim indices; map them to mesh polygon indices
+        prim_to_face = {}
+        if len(geo.face_prim_ids) == len(faces):
+            prim_to_face = {pid: fi for fi, pid in enumerate(geo.face_prim_ids)}
+        else:
+            prim_to_face = {fi: fi for fi in range(len(faces))}
+
+        # a neutral default slot when groups don't cover every face
+        covered = sum(len(d.get('indices', [])) for _, d in prim_groups)
+        default_slot = 0 if covered < len(faces) else None
+        if default_slot is not None:
+            mesh.materials.append(_make_default_material())
+
+        face_slot = {}
+        first_group_slot = None
+        for k, (gname, gdata) in enumerate(prim_groups):
+            slot = len(mesh.materials)
+            if first_group_slot is None:
+                first_group_slot = slot
+            mesh.materials.append(
+                _make_group_material(gname, _GROUP_COLORS[k % len(_GROUP_COLORS)]))
+            for pid in gdata.get('indices', []):
+                fi = prim_to_face.get(pid)
+                if fi is not None:
+                    face_slot[fi] = slot
+
+        if face_slot:
+            fallback = default_slot if default_slot is not None else first_group_slot
+            for poly in mesh.polygons:
+                poly.material_index = face_slot.get(poly.index, fallback)
 
     return collection
