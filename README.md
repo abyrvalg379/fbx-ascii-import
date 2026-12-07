@@ -2,13 +2,13 @@
 
 ![GEO/FBX Auto Import](cover.png)
 
-Blender addon for importing **ASCII FBX** (the format Houdini exports by default) and **Houdini geometry** files (`.geo`, `.bgeo`, `.bgeo.sc`), with automatic format detection.
+Blender addon for importing **Houdini geometry** — `.bgeo`, packed `.bgeo.sc`, `.geo` — and **ASCII FBX**, with automatic format detection. No Houdini install required.
 
 *Документация на русском: [README.ru.md](README.ru.md)*
 
 ## The problem
 
-Houdini's FBX export ships in ASCII format by default — and Blender's built-in importer rejects it with *"ASCII FBX files are not supported"*. The usual workaround is an extra conversion step (Autodesk FBX Converter, re-export). This addon reads ASCII FBX directly in Blender. Houdini's binary `.bgeo` and packed `.bgeo.sc` files are parsed natively as well — no Houdini install required.
+Houdini caches and transfers everything as BGEO — sims, USD workflows, asset pulls from other departments — and Blender can't read any of it. And even in 2026, Houdini's FBX export still ships in ASCII by default, which Blender's built-in importer rejects with *"ASCII FBX files are not supported"*. The usual workaround is a chain of conversions (re-export from Houdini, Autodesk FBX Converter…). This addon reads all of these formats directly, as they are.
 
 ## Features
 
@@ -23,32 +23,30 @@ Houdini's FBX export ships in ASCII format by default — and Blender's built-in
 | FBX ASCII (Houdini, 3ds Max) | built-in parser |
 | FBX binary | delegated to Blender's built-in importer |
 
-**FBX ASCII:** meshes with normals and UVs, multi-materials (→ Principled BSDF), lights (Point / Sun / Spot / Area), cameras.
-
 **Houdini geometry:** vertices, polygons (closed & open), curves as edges, PolySoup primitives, normals (point & corner scope), UVs (point & corner scope), vertex colors (Cd), detail attributes, point groups (→ vertex groups) and primitive groups (→ material slots). Large meshes (millions of polygons) are built via a fast direct-to-buffer path.
 
-**Drag-and-drop:** drop a `.fbx`, `.geo` or `.bgeo` file into the 3D Viewport — the format is detected from file content. Binary FBX keeps working: it is passed to the built-in importer.
+**FBX ASCII:** meshes with normals and UVs, multi-materials (→ Principled BSDF), lights (Point / Sun / Spot / Area), cameras.
+
+**Drag-and-drop:** drop any supported file into the 3D Viewport — the format is detected from file content. Binary FBX keeps working: it is passed to the built-in importer.
 
 ## Installation
 
-Requires Blender 4.2+
+Requires Blender 4.2+ (`.bgeo.sc` decoding is Windows-only — it uses the bundled `libblosc2.dll`; the other formats work everywhere)
 
-1. Download `fbx_ascii_import.zip` from the [latest release](https://github.com/abyrvalg379/fbx-ascii-import/releases/latest)
+1. Download `fbx_ascii_import.zip` from the [latest release](https://github.com/abyrvalg379/geo-fbx-auto-import/releases/latest)
 2. Blender → Edit → Preferences → Add-ons → Install…
 3. Enable **Import-Export: GEO/FBX Auto Import**
 
 ## Usage
 
-- **File → Import → GEO/FBX Auto (.fbx .geo .bgeo)**
+- **File → Import → GEO/FBX Auto (.fbx .geo .bgeo .bgeo.sc)**
 - or drag-and-drop into the 3D Viewport
 
 ## Limitations
 
 - No bones / skin deformers / animation — meshes, lights and cameras only
-- ASCII dialects tested: Houdini 20.x, 3ds Max
-- Geometry tested: Houdini 20.0 / 20.5 (`.bgeo` NSJb, packed `.bgeo.sc`, modern `.geo`)
+- Formats tested with Houdini 20.0 and 20.5 output; 3ds Max ASCII FBX
 - Volumes and packed-disk primitives are not imported; geometry containers other than `scf1` inside `.bgeo.sc` are not supported
-- Windows only for `.bgeo.sc` (the bundled `libblosc2.dll`; `.geo` / `.bgeo` work everywhere)
 
 ## License
 
